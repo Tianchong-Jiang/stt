@@ -119,6 +119,8 @@ uv run --locked gemini-stt-bridge \
 
 It listens on `http://127.0.0.1:8765/v1/`, advertises model `gemini-stt`, and creates an ignored bearer-token file at `.stt_bridge_token`. Configure Dictate Keyboard with that base URL, model name, and token. Keep the default loopback host unless you add transport security yourself.
 
+Clients may send an optional multipart text field `screen_context` (up to 64 KiB) with the text visible in the window the user was looking at, such as the terminal screen or the visible part of a web page. The bridge redacts common secret shapes (API keys, tokens, `password=...`, private keys, long random strings), drops duplicate lines, keeps the last `--max-screen-context-chars` characters (default 6,000; `0` ignores the field), and appends it to the prompt as fenced, untrusted spelling hints. Redaction is best-effort: clients should still skip password managers and similar windows. Dictate Keyboard does not send this field; the macOS client below does.
+
 ### Service tier, timeouts, retries and vocabulary
 
 Requests use Gemini's Priority tier and reject a response served on any other tier. Keys without Priority access can opt out with environment variables, which every command reads:
