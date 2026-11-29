@@ -149,6 +149,10 @@ uv run --locked gemini-stt-usage --log ~/.local/state/gemini-stt/usage.jsonl --j
 
 The bridge also serves the same report at `GET /usage` (HTML) and `GET /usage.json`, for loopback `Host` headers only. Scripts can use the bearer token. For a browser, `gemini-stt-usage --url` prints a link with a read-only view key derived from the token; the bridge swaps it for an `HttpOnly`, `SameSite=Strict` cookie on first use. The view key cannot transcribe. Costs are estimates from a built-in price table (Standard tier, HTTP errors such as `Input blocked` counted as free); your Gemini billing page is authoritative.
 
+### macOS client
+
+[`macos/`](macos/README.md) contains a Hammerspoon client for the bridge: F2 toggle or F3 hold-to-talk anywhere on macOS, a small status pill, paste at the cursor, and optional screen context from the frontmost window. It also covers running the bridge on another machine behind an ssh tunnel.
+
 ## How project context works
 
 There is no separate `contexts/` directory. A fresh context prompt is assembled in memory for every transcription:
