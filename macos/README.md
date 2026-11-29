@@ -6,7 +6,12 @@ A [Hammerspoon](https://www.hammerspoon.org/) module that turns `gemini-stt-brid
   - Every recording is kept in `~/.local/share/gemini-stt/history/<timestamp>.wav`, plus a `.txt` transcript on success. The newest `historyKeep` (200) are kept. A failed or no-speech transcription shows a retry button; `stt.retry()` re-sends the last recording and `stt.lastRecording()` returns its path.
   - Uploads are compressed to OGG Vorbis with `sox in.wav -C 0 out.ogg`, about a tenth of the WAV size, which matters on slow tunnels: a 174 s clip took 29 s end to end as WAV and 7 s as OGG. If sox fails, the WAV is sent instead. Set `stt.config.compress = false` to always send WAV.
 - `stt_screen_ocr.swift`: optional helper that OCRs the frontmost window with the Vision framework, for screen context in apps without a text API.
-- `launchd/`: LaunchAgent templates for the bridge and for the ssh tunnel.
+- `install.sh`: one-command, idempotent setup of the bridge and/or the client (LaunchAgents, tunnel, token, Hammerspoon config, vocabulary command).
+- `launchd/`: LaunchAgent templates for the bridge and for the ssh tunnel, for manual setup.
+
+## Vocabulary
+
+Select a term anywhere and press Option+F2 (`stt.addSelectionToVocab()`) to add it to the bridge's vocabulary file, or run `gemini-stt-vocab add TERM` / `rm TERM` / `list`. With a remote bridge, `install.sh client --remote HOST` makes `~/.local/bin/gemini-stt-vocab` an ssh wrapper, so the same command works from the laptop. Terms apply to the next dictation.
 
 ## Screen context
 
@@ -22,6 +27,8 @@ When recording starts, the client captures the text of the frontmost window in p
 Capture never delays a normal recording: after you stop, the client waits at most `ctxWaitAfterStop` (0.4 s) for it, then sends without context. Add bundle IDs to `stt.config.denyApps` to exclude more apps, or set `stt.config.screenContext = false` to turn it off. Screen text leaves the Mac (to the bridge, then Gemini), and redaction is pattern-based, so keep sensitive apps on the deny list.
 
 ## Setup
+
+**Quick way:** `macos/install.sh bridge --project DIR` on the Mac with the key, then `macos/install.sh client [--remote HOST]` on the Mac you dictate on, then `macos/install.sh check`. See section 0 of [SETUP_FOR_AGENTS.md](../SETUP_FOR_AGENTS.md) for the options and what gets installed. The manual steps below do the same thing by hand.
 
 1. Install the tools and grant permissions:
 
@@ -52,6 +59,7 @@ Capture never delays a normal recording: after you stop, the client waits at mos
    stt.bind("f2", "toggle")                                   -- press to start, press again to finish
    stt.bind("f3", "hold")                                     -- hold to talk, release to finish
    hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)   -- re-send the last recording
+   hs.hotkey.bind({ "alt" }, "f2", function() stt.addSelectionToVocab() end)   -- add the selected term
    ```
 
    Reload Hammerspoon. On laptops whose F-keys default to media keys, hold fn or change the keyboard setting. Other options are in `M.config` at the top of the module (bridge URL, token path, sounds, error timeout, pill position, history directory and size, compression).

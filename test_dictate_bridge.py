@@ -150,19 +150,20 @@ class ScreenContextTest(unittest.TestCase):
     GOOGLE_KEY = "AI" + "za" + "Sy" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7"
     GITHUB_TOKEN = "gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
     RANDOM_TOKEN = "Zx81" + "Qw72Er63Ty54Ui45Op36As27Df18Gh09Jk"
+    BEARER_VALUE = "abcdefghijklmnop" + "qrstuvwxyz012345"
 
     def test_known_secret_shapes_are_redacted_and_identifiers_survive(self):
         text = "\n".join([
             f"GEMINI_API_KEY={self.GOOGLE_KEY}",
             f"remote: {self.GITHUB_TOKEN}",
-            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345",
+            "Authorization: " + "Bearer " + self.BEARER_VALUE,
             "password = hunter2hunter2",
             f"session {self.RANDOM_TOKEN}",
             "see test_dictate_bridge.py and build_prompt_with_screen_context_section_extra_long",
             "DiffusionPolicy configs/openvla_sim2real.yaml --dangerously-skip-permissions",
         ])
         redacted = redact_secrets(text)
-        for secret in (self.GOOGLE_KEY, self.GITHUB_TOKEN, "abcdefghijklmnopqrstuvwxyz012345", "hunter2hunter2", self.RANDOM_TOKEN):
+        for secret in (self.GOOGLE_KEY, self.GITHUB_TOKEN, self.BEARER_VALUE, "hunter2hunter2", self.RANDOM_TOKEN):
             self.assertNotIn(secret, redacted)
         for kept in (
             "test_dictate_bridge.py", "build_prompt_with_screen_context_section_extra_long",

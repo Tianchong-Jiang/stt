@@ -14,6 +14,7 @@
 --   stt.bind("f2", "toggle")   -- press to start, press again to finish
 --   stt.bind("f3", "hold")     -- hold to talk, release to finish (< holdMinSeconds => silent cancel)
 --   hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)   -- re-send the last recording
+--   hs.hotkey.bind({ "alt" }, "f2", function() stt.addSelectionToVocab() end)   -- teach it the selected term
 -- Recordings are kept in config.historyDir (with a .txt transcript on success) and uploaded as OGG Vorbis when
 -- sox is available.
 -- API: M.toggle(), M.start(), M.stop(), M.cancel(), M.retry(), M.lastRecording(), M.bind(), M.unbind([key]),
@@ -51,6 +52,7 @@ M.config = {
   -- history: every recording is kept as <ts>.wav (+ <ts>.txt transcript on success), so nothing is lost
   historyDir = HOME .. "/.local/share/gemini-stt/history",
   historyKeep = 200,         -- newest recordings kept; older wav/txt pairs are pruned (0 = keep no history)
+  vocabCmd = HOME .. "/.local/bin/gemini-stt-vocab",   -- used by M.addSelectionToVocab() (see macos/install.sh)
   -- screen context: text of the frontmost window, sent as spelling hints (the bridge redacts and caps it)
   screenContext = true,
   denyApps = {},             -- extra bundle IDs never to capture, e.g. { ["com.example.secret"] = true }
@@ -726,6 +728,29 @@ function M._feed(rms) onLevelLine(string.format("L %.5f", rms)) end   -- test: i
 function M._showError(text, canRetry) showError(text, canRetry) end
 function M._snapshot(path)   -- render the overlay canvas to a PNG (no Screen Recording permission needed)
   if canvas then pcall(render); return canvas:imageFromCanvas():saveToFile(path) end
+end
+
+-- -------- vocabulary --------
+-- Adds the selected text (copied with Cmd+C, clipboard restored) to the bridge's vocabulary via config.vocabCmd,
+-- which is `gemini-stt-vocab` locally or an ssh wrapper around it (macos/install.sh creates either).
+function M.addSelectionToVocab()
+  local before, saved = hs.pasteboard.changeCount(), hs.pasteboard.readAllData()
+  hs.eventtap.keyStroke({ "cmd" }, "c", 0)
+  after(0.2, function()
+    local term = hs.pasteboard.changeCount() ~= before and hs.pasteboard.getContents() or nil
+    if saved then hs.pasteboard.writeAllData(saved) end
+    term = term and term:gsub("^%s+", ""):gsub("%s+$", "")
+    if not term or term == "" or #term > 80 or term:find("\n") then
+      return hs.alert.show("Vocabulary: select one term first (single line, at most 80 characters)", 2)
+    end
+    if not hs.fs.attributes(C.vocabCmd) then return hs.alert.show("Vocabulary: missing " .. C.vocabCmd, 3) end
+    M._vocabTask = hs.task.new(C.vocabCmd, function(code, out, err)
+      M._vocabTask = nil
+      hs.alert.show(code == 0 and ("Vocabulary: " .. (out or ""):gsub("%s+$", ""))
+        or ("Vocabulary failed: " .. (err or ""):sub(1, 120)), 2)
+    end, { "add", term })
+    M._vocabTask:start()
+  end)
 end
 
 -- -------- hotkey bindings --------

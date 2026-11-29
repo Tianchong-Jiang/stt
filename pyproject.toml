@@ -18,6 +18,7 @@ gemini-stt = "gemini_speech_to_terminal:main"
 gemini-stt-toggle = "stt_toggle:main"
 gemini-stt-bridge = "dictate_bridge:main"
 gemini-stt-usage = "stt_usage:main"
+gemini-stt-vocab = "stt_vocab:main"
 
 [tool.setuptools]
-py-modules = ["dictate_bridge", "gemini_speech_to_terminal", "stt_toggle", "stt_usage"]
+py-modules = ["dictate_bridge", "gemini_speech_to_terminal", "stt_toggle", "stt_usage", "stt_vocab"]

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -271,6 +272,7 @@ class ToggleLockTest(unittest.TestCase):
         kill.assert_called_once_with(4321, stt_toggle.signal.SIGTERM)
 
 
+@unittest.skipUnless(hasattr(time, "CLOCK_BOOTTIME"), "run_transcriber needs Linux CLOCK_BOOTTIME")
 class TranscriberSleepTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

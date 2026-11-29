@@ -132,7 +132,7 @@ Requests use Gemini's Priority tier and reject a response served on any other ti
 |---|---|---|
 | `STT_SERVICE_TIER` | `priority` | Tier to request, e.g. `standard` or `flex`. Only `priority` rejects responses served on another tier. |
 | `STT_READ_TIMEOUT` | `5` | Seconds to wait for Gemini's response per request. Standard tier can need 10-15 s for long clips. |
-| `STT_VOCAB_FILE` | unset | Text file with one term per line (`#` comment lines are ignored). Its terms are placed first in the prompt's identifier list, for names and jargon that do not appear in `--repo`. |
+| `STT_VOCAB_FILE` | unset | Text file with one term per line (`#` comment lines are ignored). Its terms are placed first in the prompt's identifier list, for names and jargon that do not appear in `--repo`. It is read on every request, so edits apply at once; `gemini-stt-vocab add TERM` / `rm TERM` / `list` edits it safely (locking, case-insensitive dedupe), which also lets agents record terms they see misheard. |
 | `STT_TOTAL_DEADLINE` | unset | Give up after this many seconds of retries. Unset retries until cancelled, which suits the F2 toggle; set it for the bridge, whose clients cannot cancel a running request. |
 
 When a model answers `Input blocked`, the next model is tried at once instead of after the usual five-second retry spacing; a filter verdict is per model and resending to the same model rarely helps.
@@ -153,7 +153,7 @@ The bridge also serves the same report at `GET /usage` (HTML) and `GET /usage.js
 
 ### macOS client
 
-[`macos/`](macos/README.md) contains a Hammerspoon client for the bridge: F2 toggle or F3 hold-to-talk anywhere on macOS, a small status pill, paste at the cursor, and optional screen context from the frontmost window. It also covers running the bridge on another machine behind an ssh tunnel.
+[`macos/`](macos/README.md) contains a Hammerspoon client for the bridge: F2 toggle or F3 hold-to-talk anywhere on macOS, a small status pill, paste at the cursor, and optional screen context from the frontmost window. It also covers running the bridge on another machine behind an ssh tunnel. On macOS, `macos/install.sh bridge --project DIR` and `macos/install.sh client [--remote HOST]` set everything up in two commands.
 
 ## How project context works
 

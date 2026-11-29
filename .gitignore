@@ -9,3 +9,4 @@ dist/
 *.wav
 *.pyc
 __pycache__/
+vocab.txt

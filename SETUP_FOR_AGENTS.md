@@ -8,6 +8,34 @@ Ground rules:
 - Do not make purchases or billing changes on the user's behalf. Point them to the page and let them click.
 - Use placeholders when you write config: `YOUR_USER`, `YOUR_PROJECT`, `your-remote-host`, `com.example.*`.
 
+## 0. Fast path on macOS
+
+If both machines are Macs (or it is one Mac), `macos/install.sh` does sections 2 and 4-6 for you. It is idempotent, so re-run it to change options or after `git pull`. It never prints the key or the token.
+
+```bash
+# on the Mac that holds the key and the project (asks for the key in a hidden prompt if .gemini_api_key is missing)
+git clone https://github.com/Tianchong-Jiang/stt.git ~/workspace/stt && cd ~/workspace/stt
+macos/install.sh bridge --project ~/workspace/YOUR_PROJECT --tier standard \
+  --models gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash --no-shell-history
+
+# on the Mac you dictate on: same Mac -> no --remote; other Mac -> the bridge host's ssh alias
+git clone https://github.com/Tianchong-Jiang/stt.git ~/workspace/stt && cd ~/workspace/stt
+macos/install.sh client --remote your-remote-host      # --remote-repo PATH if the clone is elsewhere on the host
+
+macos/install.sh check                                 # bridge reachable + synthetic round trip + vocabulary
+```
+
+What it installs:
+
+- **bridge**: `uv sync`, LaunchAgent `com.gemini-stt.bridge` (port 8765 unless `--port`; `STT_TOTAL_DEADLINE=45`, `STT_VOCAB_FILE=<repo>/vocab.txt`), and `~/.local/bin/gemini-stt-vocab`.
+- **client**: `brew install sox` and Hammerspoon if they are missing, `~/.hammerspoon/gemini_stt.lua`, a managed block in `~/.hammerspoon/init.lua` with a backup of the old file (F2 toggle, F3 hold, Shift+F2 retry, Option+F2 adds the selected text to the vocabulary), the token in `~/.config/gemini-stt/token`, and the OCR helper. With `--remote`, it also installs LaunchAgent `com.gemini-stt.tunnel` (ssh -L) and an ssh wrapper `~/.local/bin/gemini-stt-vocab`.
+
+You still need section 3 (the key and billing) and the **[human]** permission grants in section 5. Drop `--tier standard` if the key has Priority access. The model list is our recommendation from a benchmark on real dictation (section 7); omit `--models` to use the repo default. On macOS, `macos/install.sh check` replaces section 6.
+
+**Vocabulary for agents.** Agents can add a term with `~/.local/bin/gemini-stt-vocab add "TERM"` when they see the user's dictation mangle a name, path or identifier. It applies to the next request, with no restart. A good line for the project's AGENTS.md or CLAUDE.md:
+
+> When my dictated text misspells a project name, identifier or person and you are sure of the right spelling, run `~/.local/bin/gemini-stt-vocab add "<correct spelling>"`.
+
 ## 1. Decide the topology
 
 Ask the user two things:
@@ -58,7 +86,7 @@ uv sync --locked
 uv run --locked python -m unittest        # no network, no microphone
 ```
 
-On macOS, the four `TranscriberSleepTest` tests fail because they need the Linux-only `time.CLOCK_BOOTTIME`. Everything else should pass.
+On macOS, the `TranscriberSleepTest` tests are skipped because they need the Linux-only `time.CLOCK_BOOTTIME` (the Linux F2 client is the only user). Everything else should pass.
 
 ## 3. Get a Gemini API key **[human]**
 
@@ -199,6 +227,8 @@ for m in MODEL_A MODEL_B; do
 done
 ```
 
+For reference, on 10 real English dictation clips with code terms (November 2026, Standard tier): `gemini-4-hydrogen` had 3.3% WER and a 2.7 s median latency with no filter blocks; `gemini-3.8-flash` had 5.1% WER but about 16% of requests were `Input blocked`; `gemini-3.5-flash` was faster (1.5 s) but had 26.9% WER.
+
 Compare the transcripts against what was said, counting mangled identifiers, and the latency. Then set the bridge's `--gemini-model A,B`: the first model is preferred and the second is the fallback.
 
 ## 8. Troubleshooting
@@ -213,5 +243,6 @@ Compare the transcripts against what was said, counting mangled identifiers, and
 | `401` from the bridge | The client token differs from `.stt_bridge_token`: copy it again. |
 | Pill shows "Recording failed" | Microphone permission is missing for Hammerspoon, or `rec` is not installed (`brew install sox`). |
 | Nothing is pasted | Accessibility permission is missing, or the clipboard changed during transcription (the pill says so). |
-| Wrong spellings | Check that the term appears in `--prompt-dump`, add it to an `STT_VOCAB_FILE`, or enable screen context. |
+| Wrong spellings | Check that the term appears in `--prompt-dump`, run `gemini-stt-vocab add TERM` (or select it and press Option+F2), or enable screen context. |
+| Dictation stops by itself | Recording is capped at `stt.config.maxSeconds`; the clip is kept in the history and Shift+F2 re-sends it. |
 | Retries for a long time | Set `STT_TOTAL_DEADLINE` (e.g. 45) in the bridge environment. |
