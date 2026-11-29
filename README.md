@@ -119,6 +119,19 @@ uv run --locked gemini-stt-bridge \
 
 It listens on `http://127.0.0.1:8765/v1/`, advertises model `gemini-stt`, and creates an ignored bearer-token file at `.stt_bridge_token`. Configure Dictate Keyboard with that base URL, model name, and token. Keep the default loopback host unless you add transport security yourself.
 
+### Service tier, timeouts, retries and vocabulary
+
+Requests use Gemini's Priority tier and reject a response served on any other tier. Keys without Priority access can opt out with environment variables, which every command reads:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `STT_SERVICE_TIER` | `priority` | Tier to request, e.g. `standard` or `flex`. Only `priority` rejects responses served on another tier. |
+| `STT_READ_TIMEOUT` | `5` | Seconds to wait for Gemini's response per request. Standard tier can need 10-15 s for long clips. |
+| `STT_VOCAB_FILE` | unset | Text file with one term per line (`#` comment lines are ignored). Its terms are placed first in the prompt's identifier list, for names and jargon that do not appear in `--repo`. |
+| `STT_TOTAL_DEADLINE` | unset | Give up after this many seconds of retries. Unset retries until cancelled, which suits the F2 toggle; set it for the bridge, whose clients cannot cancel a running request. |
+
+When a model answers `Input blocked`, the next model is tried at once instead of after the usual five-second retry spacing; a filter verdict is per model and resending to the same model rarely helps.
+
 ## How project context works
 
 There is no separate `contexts/` directory. A fresh context prompt is assembled in memory for every transcription:

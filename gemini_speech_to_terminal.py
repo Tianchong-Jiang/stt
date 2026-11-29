@@ -33,6 +33,8 @@ DEFAULT_MAX_OUTPUT_TOKENS = 2048
 GEMINI_CONNECT_ATTEMPT_SECONDS = 2.0
 GEMINI_CONNECT_BUDGET_SECONDS = 6.0
 GEMINI_RETRY_SPACING_SECONDS = 5.0
+GEMINI_READ_TIMEOUT_SECONDS = 5.0
+DEFAULT_SERVICE_TIER = "priority"
 BEGIN_MARKER = "[BEGIN_TRANSCRIPT]"
 END_MARKER = "[END_OF_TRANSCRIPT]"
 TRANSCRIPTION_INSTRUCTION = f"""Transcribe the full audio into cursor-ready text, omitting only the fillers described below.
@@ -139,9 +141,27 @@ def recent_history(limit: int) -> list[str]:
     return []
 
 
+def load_vocabulary() -> list[str]:
+    """Terms from STT_VOCAB_FILE (one per line, '#' starts a comment line); empty when unset or unreadable."""
+    path = os.environ.get("STT_VOCAB_FILE", "").strip()
+    if not path:
+        return []
+    try:
+        lines = Path(path).expanduser().read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        print(f"warning: STT_VOCAB_FILE not readable: {exc}", file=sys.stderr, flush=True)
+        return []
+    return list(dict.fromkeys(term for line in lines if (term := line.strip()) and not term.startswith("#")))
+
+
 def build_prompt(root: Path, cwd: Path, max_files: int, max_terms: int, max_context_chars: int) -> str:
     files = collect_files(root, max_files)
     terms = extract_terms(root, files, max_terms)
+    # A personal vocabulary (names, jargon not in the repo) always comes first so truncation never drops it.
+    vocabulary = load_vocabulary()
+    if vocabulary:
+        known = set(vocabulary)
+        terms = vocabulary + [term for term in terms if term not in known]
     status = run(["git", "status", "--short"], cwd=root) or ""
     branch = run(["git", "branch", "--show-current"], cwd=root) or ""
     try:
@@ -269,7 +289,39 @@ def parse_transcript_response(text: str, model: str) -> str:
     return text
 
 
+def service_tier() -> str:
+    """Gemini service tier to request; STT_SERVICE_TIER overrides the Priority default.
+
+    Keys without Priority access can set STT_SERVICE_TIER=standard (or flex). Only when Priority is requested is a
+    response served on another tier rejected."""
+    return os.environ.get("STT_SERVICE_TIER", "").strip().lower() or DEFAULT_SERVICE_TIER
+
+
+def env_seconds(name: str, default: float) -> float:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise GeminiRequestError(f"{name} must be a number of seconds, got {value!r}") from None
+    if not math.isfinite(seconds) or seconds < 0:
+        raise GeminiRequestError(f"{name} must be a finite, non-negative number of seconds")
+    return seconds
+
+
+def read_timeout_seconds() -> float:
+    """Socket read timeout per Gemini request; Standard tier can need more than Priority's 5 s (STT_READ_TIMEOUT)."""
+    return env_seconds("STT_READ_TIMEOUT", GEMINI_READ_TIMEOUT_SECONDS) or GEMINI_READ_TIMEOUT_SECONDS
+
+
+def total_deadline_seconds() -> float | None:
+    """Optional cap on the whole retry loop (STT_TOTAL_DEADLINE); unset or 0 retries until cancelled."""
+    return env_seconds("STT_TOTAL_DEADLINE", 0.0) or None
+
+
 def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_output_tokens: int) -> str:
+    tier_requested = service_tier()
     audio_bytes = audio_path.read_bytes()
     payload = {
         "model": model,
@@ -283,7 +335,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
             }
         ],
         "generation_config": generation_config(max_output_tokens),
-        "service_tier": "priority",
+        "service_tier": tier_requested,
         "store": False,
     }
     host = "generativelanguage.googleapis.com"
@@ -295,7 +347,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
         connected = time.monotonic()
         if connection.sock is None:
             raise OSError("HTTPS connection returned no socket")
-        connection.sock.settimeout(5)
+        connection.sock.settimeout(read_timeout_seconds())
         connection.request(
             "POST",
             "/v1beta/interactions",
@@ -325,7 +377,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
 
     tier, status = data["service_tier"], data["status"]
     print(f"info: model={model} serviceTier={tier} status={status}", file=sys.stderr, flush=True)
-    if tier != "priority":
+    if tier_requested == "priority" and tier != "priority":
         raise GeminiRequestError(f"Gemini served {model} on {tier}; priority is required")
     if status != "completed":
         raise GeminiRequestError(f"Gemini status={status} on {model}; transcript is not complete")
@@ -395,8 +447,10 @@ def call_gemini_with_fallback(
 ) -> str:
     """Rotate through the models until one returns a transcript; only an error a resend cannot fix drops a model.
 
-    The F2 toggle cancels by killing this process."""
+    The F2 toggle cancels by killing this process. Callers that cannot kill the process (the bridge) can bound the
+    loop with STT_TOTAL_DEADLINE."""
     pending, errors = list(models), []
+    deadline, first_started = total_deadline_seconds(), time.monotonic()
     write_status(status_file, f"STT processing with {model_label(pending[0])}", "#9a6700")
     for attempt in itertools.count(2):
         model, started = pending.pop(0), time.monotonic()
@@ -410,14 +464,18 @@ def call_gemini_with_fallback(
             errors.append(message)
             if not pending:
                 raise GeminiRequestError("all Gemini models failed: " + " | ".join(errors)) from exc
+        if deadline is not None and time.monotonic() - first_started >= deadline:
+            raise GeminiRequestError(f"gave up after {deadline:g}s of retries: {message}")
         write_status(
             status_file,
             f"STT {model_label(model)} unavailable - trying {model_label(pending[0])} (try {attempt}, F2 cancels)",
             "#9a6700",
         )
         print(f"warning: {message}; trying {pending[0]}", file=sys.stderr, flush=True)
-        # Fast failures such as being offline would otherwise resend the audio in a tight loop.
-        time.sleep(max(0.0, GEMINI_RETRY_SPACING_SECONDS - (time.monotonic() - started)))
+        # An "Input blocked" filter verdict is per model, so a different model is tried at once. Other fast failures,
+        # such as being offline, would otherwise resend the audio in a tight loop.
+        if not ("Input blocked" in message and pending[0] != model):
+            time.sleep(max(0.0, GEMINI_RETRY_SPACING_SECONDS - (time.monotonic() - started)))
 
 
 def transcribe_audio_file(

@@ -161,6 +161,40 @@ class GeminiConnectionTest(unittest.TestCase):
         self.assertEqual(["gemini-3.8-flash", "gemini-3.5-flash"] * 3, [item.args[1] for item in call.call_args_list])
         self.assertEqual(5, self.sleep.call_count)
 
+    def test_input_blocked_switches_model_without_waiting(self):
+        blocked = gemini_stt.GeminiTransientError("Gemini API HTTP 400 on gemini-3.8-flash: Input blocked")
+        with patch.object(gemini_stt, "call_gemini", side_effect=[blocked, "clean"]) as call:
+            result = gemini_stt.call_gemini_with_fallback(
+                "key", ["gemini-3.8-flash", "gemini-3.5-flash"], "prompt", Path("speech.wav"), 2048
+            )
+        self.assertEqual("clean", result)
+        self.assertEqual(["gemini-3.8-flash", "gemini-3.5-flash"], [item.args[1] for item in call.call_args_list])
+        self.sleep.assert_not_called()
+
+    def test_input_blocked_on_the_only_model_still_waits_before_resending(self):
+        blocked = gemini_stt.GeminiTransientError("Gemini API HTTP 400 on gemini-3.8-flash: Input blocked")
+        with patch.object(gemini_stt, "call_gemini", side_effect=[blocked, "clean"]):
+            gemini_stt.call_gemini_with_fallback("key", ["gemini-3.8-flash"], "prompt", Path("speech.wav"), 2048)
+        self.assertEqual(1, self.sleep.call_count)
+
+    def test_total_deadline_stops_the_retry_loop(self):
+        error = gemini_stt.GeminiTransientError("timed out")
+        clock = iter(float(second) for second in range(0, 1000, 10))
+        with (
+            patch.dict(os.environ, {"STT_TOTAL_DEADLINE": "25"}),
+            patch.object(gemini_stt.time, "monotonic", side_effect=lambda: next(clock)),
+            patch.object(gemini_stt, "call_gemini", side_effect=[error] * 10) as call,
+        ):
+            with self.assertRaisesRegex(gemini_stt.GeminiRequestError, "gave up after 25s of retries: timed out"):
+                gemini_stt.call_gemini_with_fallback(
+                    "key", ["gemini-3.8-flash", "gemini-3.5-flash"], "prompt", Path("speech.wav"), 2048
+                )
+        self.assertLess(call.call_count, 10)
+
+    def test_retry_loop_has_no_deadline_by_default(self):
+        os.environ.pop("STT_TOTAL_DEADLINE", None)
+        self.assertIsNone(gemini_stt.total_deadline_seconds())
+
     def test_permanent_errors_drop_each_model_and_fail_when_none_is_left(self):
         errors = [gemini_stt.GeminiRequestError("bad key 3.8"), gemini_stt.GeminiRequestError("bad key 3.5")]
         with patch.object(gemini_stt, "call_gemini", side_effect=errors) as call:
