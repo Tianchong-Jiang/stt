@@ -220,7 +220,14 @@ def record_audio(path: Path, duration: int, device: str | None) -> None:
     subprocess.run(cmd, check=True)
 
 
+# Pinned because system mime databases differ: ".ogg" is missing or "application/ogg" on some hosts.
+AUDIO_MIME_TYPES = {".oga": "audio/ogg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav"}
+
+
 def mime_type(path: Path) -> str:
+    known = AUDIO_MIME_TYPES.get(path.suffix.lower())
+    if known:
+        return known
     guessed, _ = mimetypes.guess_type(path)
     return guessed or "audio/wav"
 
@@ -330,12 +337,22 @@ def total_deadline_seconds() -> float | None:
     return env_seconds("STT_TOTAL_DEADLINE", 0.0) or None
 
 
-def wav_seconds(path: Path) -> float | None:
+def audio_seconds(path: Path) -> float | None:
+    """Clip length for the usage log: WAV natively, other formats via SoX `soxi -D` when installed, else None."""
     try:
         with wave.open(str(path), "rb") as wav:
             return round(wav.getnframes() / float(wav.getframerate()), 2)
     except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        pass
+    soxi = shutil.which("soxi")
+    if not soxi:
         return None
+    try:
+        result = subprocess.run([soxi, "-D", str(path)], capture_output=True, text=True, timeout=2, check=True)
+        seconds = float(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return round(seconds, 2) if math.isfinite(seconds) and seconds >= 0 else None
 
 
 def record_usage(rec: dict) -> None:
@@ -398,7 +415,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
         "src": request.get("src", "cli"),
         "model": model,
         "tier_req": service_tier(),
-        "audio_s": wav_seconds(audio_path),
+        "audio_s": audio_seconds(audio_path),
     }
     started = time.monotonic()
     try:

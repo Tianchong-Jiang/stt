@@ -34,6 +34,7 @@ def multipart_body(
     audio: bytes = b"RIFF-test-audio",
     filename: str = "recording.wav",
     fields: dict[str, str] | None = None,
+    audio_type: str = "audio/wav",
 ) -> tuple[bytes, str]:
     boundary = "dictate-test-boundary"
     chunks = []
@@ -46,7 +47,7 @@ def multipart_body(
     chunks.append(
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-        "Content-Type: audio/wav\r\n\r\n".encode()
+        f"Content-Type: {audio_type}\r\n\r\n".encode()
         + audio
         + b"\r\n"
     )
@@ -286,6 +287,28 @@ class BridgeHttpTest(unittest.TestCase):
                 self.assertEqual(expected_status, status, response)
         self.assertEqual(1, len(seen))
         self.assertEqual(32 * 1024, len(seen[0]["screen_context"]))
+
+    def test_ogg_upload_keeps_its_suffix_and_is_sent_as_audio_ogg(self):
+        seen = {}
+
+        def transcribe(path, _fields):
+            seen["suffix"] = path.suffix
+            seen["mime"] = gemini_stt.mime_type(path)
+            return "ok"
+
+        for filename in ("recording.ogg", "blob"):
+            body, content_type = multipart_body(
+                audio=b"OggS-test", filename=filename, fields={"model": "gemini-stt"}, audio_type="audio/ogg"
+            )
+            with RunningBridge(transcribe) as bridge:
+                status, _, response = bridge.request(
+                    "POST",
+                    "/v1/audio/transcriptions",
+                    body,
+                    {"Authorization": f"Bearer {TOKEN}", "Content-Type": content_type, "Content-Length": str(len(body))},
+                )
+            self.assertEqual(200, status, response)
+            self.assertEqual((".ogg", "audio/ogg"), (seen["suffix"], seen["mime"]))
 
     def test_upload_over_limit_is_rejected_before_transcription(self):
         calls = []

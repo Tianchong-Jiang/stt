@@ -5,9 +5,12 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import stat
 import tempfile
 import unittest
+import wave
 from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
@@ -106,6 +109,25 @@ class UsageLogTest(unittest.TestCase):
         with patch.object(gemini_stt, "USAGE_LOG", None), patch.object(gemini_stt, "_call_gemini", return_value="x"):
             gemini_stt.call_gemini("key", "m", "p", self.audio, 2048)
         self.assertFalse(self.log.exists())
+
+    def test_audio_length_for_wav_and_other_formats(self):
+        wav_path = self.dir / "one-second.wav"
+        with wave.open(str(wav_path), "wb") as wav:
+            wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
+            wav.writeframes(b"\0\0" * 16000)
+        self.assertEqual(1.0, gemini_stt.audio_seconds(wav_path))
+        with patch.object(gemini_stt.shutil, "which", return_value=None):
+            self.assertIsNone(gemini_stt.audio_seconds(self.audio))
+        sox = shutil.which("sox")
+        if sox and shutil.which("soxi"):
+            ogg = self.dir / "one-second.ogg"
+            subprocess.run([sox, str(wav_path), "-C", "0", str(ogg)], check=True, capture_output=True)
+            self.assertAlmostEqual(1.0, gemini_stt.audio_seconds(ogg), places=1)
+
+    def test_ogg_is_always_sent_as_audio_ogg(self):
+        for name in ("a.ogg", "a.OGG", "a.opus"):
+            self.assertEqual("audio/ogg", gemini_stt.mime_type(Path(name)))
+        self.assertEqual("audio/wav", gemini_stt.mime_type(Path("a.wav")))
 
     def test_failures_are_classified(self):
         for exc, expected in [
