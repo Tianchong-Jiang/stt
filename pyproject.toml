@@ -17,6 +17,7 @@ Repository = "https://github.com/Tianchong-Jiang/stt"
 gemini-stt = "gemini_speech_to_terminal:main"
 gemini-stt-toggle = "stt_toggle:main"
 gemini-stt-bridge = "dictate_bridge:main"
+gemini-stt-usage = "stt_usage:main"
 
 [tool.setuptools]
-py-modules = ["dictate_bridge", "gemini_speech_to_terminal", "stt_toggle"]
+py-modules = ["dictate_bridge", "gemini_speech_to_terminal", "stt_toggle", "stt_usage"]

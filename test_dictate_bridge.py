@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import gemini_speech_to_terminal as gemini_stt
+import stt_usage
 from dictate_bridge import (
     DEFAULT_MAX_UPLOAD_BYTES,
     BridgeConfig,
@@ -82,6 +83,15 @@ class RunningBridge:
             response = connection.getresponse()
             response_body = response.read()
             return response.status, dict(response.headers), json.loads(response_body)
+        finally:
+            connection.close()
+
+    def raw(self, path: str, headers=None):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            connection.request("GET", path, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, dict(response.headers), response.read()
         finally:
             connection.close()
 
@@ -320,6 +330,52 @@ class BridgeHttpTest(unittest.TestCase):
 
         self.assertEqual(calls, [])
 
+
+
+class UsagePageTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        log = Path(directory.name) / "usage.jsonl"
+        log.write_text(json.dumps({
+            "ts": "2026-11-28T12:00:00+00:00", "req": "a", "model": "gemini-3.8-flash", "status": "ok",
+            "in": 4000, "out": 50, "thought": 50, "latency_s": 1.2,
+        }) + "\n")
+        patcher = patch.object(gemini_stt, "USAGE_LOG", log)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.key = stt_usage.view_key(TOKEN)
+
+    def test_usage_needs_credentials_and_loopback_host(self):
+        with RunningBridge(lambda _path, _fields: "unused") as bridge:
+            self.assertEqual(401, bridge.raw("/usage")[0])
+            self.assertEqual(401, bridge.raw("/usage?k=wrong")[0])
+            evil = {"Host": f"attacker.example:{bridge.port}", "Authorization": f"Bearer {TOKEN}"}
+            self.assertEqual(403, bridge.raw("/usage.json", evil)[0])
+
+    def test_bearer_token_reads_json(self):
+        with RunningBridge(lambda _path, _fields: "unused") as bridge:
+            status, headers, body = bridge.raw("/usage.json", {"Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(200, status)
+        self.assertEqual("no-store", headers["Cache-Control"])
+        summary = json.loads(body)
+        self.assertTrue(summary["usage_log_enabled"])
+        self.assertEqual(1, summary["windows"]["all"]["calls"])
+
+    def test_view_key_link_becomes_a_cookie_and_cannot_transcribe(self):
+        with RunningBridge(lambda _path, _fields: "unused") as bridge:
+            status, headers, _ = bridge.raw(f"/usage?k={self.key}", {"Host": f"localhost:{bridge.port}"})
+            self.assertEqual(303, status)
+            self.assertEqual("/usage", headers["Location"])
+            self.assertIn("HttpOnly", headers["Set-Cookie"])
+            self.assertIn("SameSite=Strict", headers["Set-Cookie"])
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            status, headers, body = bridge.raw("/usage", {"Cookie": cookie})
+            self.assertEqual(200, status)
+            self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
+            self.assertIn(b"Speech-to-text usage", body)
+            self.assertNotIn(b"<script", body)
+            self.assertEqual(401, bridge.raw("/v1/models", {"Authorization": f"Bearer {self.key}", "Cookie": cookie})[0])
 
 if __name__ == "__main__":
     unittest.main()

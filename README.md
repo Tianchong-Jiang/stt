@@ -2,11 +2,12 @@
 
 Context-aware push-to-talk transcription for Linux terminals. It records speech, sends the audio and a compact summary of a chosen project to Gemini, prints the transcript, and can paste it into the focused X11 window.
 
-The repository provides three commands:
+The repository provides these commands:
 
 - `gemini-stt`: record once (or transcribe an existing audio file) and print the result.
 - `gemini-stt-toggle`: press F2 to start, press F2 again to stop, then paste the result at the cursor.
-- `gemini-stt-bridge`: expose the same pipeline through a local OpenAI-compatible endpoint for Dictate Keyboard.
+- `gemini-stt-bridge`: expose the same pipeline through a local OpenAI-compatible endpoint for Dictate Keyboard and other clients.
+- `gemini-stt-usage`: summarize requests, failures, tokens, latency and estimated cost from the optional usage log.
 
 ## Requirements
 
@@ -44,7 +45,7 @@ conda activate gemini-stt
 gemini-stt --help
 ```
 
-`environment.yml` installs Python 3.12, Tk, and this checkout in editable mode. The uv and Conda environments provide the same three commands; use one environment, not both.
+`environment.yml` installs Python 3.12, Tk, and this checkout in editable mode. The uv and Conda environments provide the same commands; use one environment, not both.
 
 ## Configure the API key
 
@@ -133,6 +134,20 @@ Requests use Gemini's Priority tier and reject a response served on any other ti
 | `STT_TOTAL_DEADLINE` | unset | Give up after this many seconds of retries. Unset retries until cancelled, which suits the F2 toggle; set it for the bridge, whose clients cannot cancel a running request. |
 
 When a model answers `Input blocked`, the next model is tried at once instead of after the usual five-second retry spacing; a filter verdict is per model and resending to the same model rarely helps.
+
+### Usage and cost report
+
+Usage logging is off by default. Set `STT_USAGE_LOG` (any command) or pass `--usage-log` to the bridge to append one JSON line per Gemini call: timestamp, model, requested and served tier, outcome (`ok`, `blocked`, `http_429`, ...), token counts, latency and audio length. Transcripts, prompts, screen context and keys are never logged; the file is created with mode `600`.
+
+```bash
+uv run --locked gemini-stt-bridge --usage-log ~/.local/state/gemini-stt/usage.jsonl \
+  --repo ~/workspace/my-project --cwd ~/workspace/my-project
+
+uv run --locked gemini-stt-usage --log ~/.local/state/gemini-stt/usage.jsonl            # today / 7d / 30d, per day, per model
+uv run --locked gemini-stt-usage --log ~/.local/state/gemini-stt/usage.jsonl --json     # machine-readable
+```
+
+The bridge also serves the same report at `GET /usage` (HTML) and `GET /usage.json`, for loopback `Host` headers only. Scripts can use the bearer token. For a browser, `gemini-stt-usage --url` prints a link with a read-only view key derived from the token; the bridge swaps it for an `HttpOnly`, `SameSite=Strict` cookie on first use. The view key cannot transcribe. Costs are estimates from a built-in price table (Standard tier, HTTP errors such as `Input blocked` counted as free); your Gemini billing page is authoritative.
 
 ## How project context works
 
