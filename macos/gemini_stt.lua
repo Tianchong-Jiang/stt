@@ -13,7 +13,11 @@
 --   stt.config.url = "http://127.0.0.1:8765/v1/audio/transcriptions"   -- optional, this is the default
 --   stt.bind("f2", "toggle")   -- press to start, press again to finish
 --   stt.bind("f3", "hold")     -- hold to talk, release to finish (< holdMinSeconds => silent cancel)
--- API: M.toggle(), M.start(), M.stop(), M.cancel(), M.retry(), M.bind(), M.unbind([key]), M.config
+--   hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)   -- re-send the last recording
+-- Recordings are kept in config.historyDir (with a .txt transcript on success) and uploaded as OGG Vorbis when
+-- sox is available.
+-- API: M.toggle(), M.start(), M.stop(), M.cancel(), M.retry(), M.lastRecording(), M.bind(), M.unbind([key]),
+--      M.config
 local M = {}
 
 local HOME = os.getenv("HOME")
@@ -24,6 +28,8 @@ local function firstExisting(paths)
 end
 M.config = {
   rec = firstExisting({ "/opt/homebrew/bin/rec", "/usr/local/bin/rec" }),   -- brew install sox
+  sox = firstExisting({ "/opt/homebrew/bin/sox", "/usr/local/bin/sox" }),   -- OGG compression before upload
+  compress = true,           -- upload OGG Vorbis (~10x smaller than WAV); falls back to WAV if sox fails
   curl = "/usr/bin/curl",
   url = "http://127.0.0.1:8765/v1/audio/transcriptions",
   tokenFile = HOME .. "/.config/gemini-stt/token",   -- copy of the bridge's .stt_bridge_token (mode 600)
@@ -42,6 +48,9 @@ M.config = {
   soundStop = "Pop",
   soundError = "Basso",
   onText = nil,              -- optional function(text): replaces paste (used for tests)
+  -- history: every recording is kept as <ts>.wav (+ <ts>.txt transcript on success), so nothing is lost
+  historyDir = HOME .. "/.local/share/gemini-stt/history",
+  historyKeep = 200,         -- newest recordings kept; older wav/txt pairs are pruned (0 = keep no history)
   -- screen context: text of the frontmost window, sent as spelling hints (the bridge redacts and caps it)
   screenContext = true,
   denyApps = {},             -- extra bundle IDs never to capture, e.g. { ["com.example.secret"] = true }
@@ -58,7 +67,7 @@ local C = M.config
 -- idle | listening | transcribing | error.  `live` = mic has delivered audio (rec cold start ~0.3-0.6 s).
 local state = "idle"
 local live, pendingStop = false, false
-local recTask, curlTask, escKey, ticker, hideTimer
+local recTask, curlTask, encTask, escKey, ticker, hideTimer
 local sessionStart, firstAudioAt, stopAt = nil, nil, nil
 local targetApp
 local lastWav = nil
@@ -75,6 +84,34 @@ local function play(which)
     soundCache[name] = s
   end
   if s then s:stop(); s:volume(C.soundVolume); s:play() end
+end
+
+-- -------- history --------
+local function mkdirp(path)
+  local acc = ""
+  for part in path:gmatch("[^/]+") do acc = acc .. "/" .. part; hs.fs.mkdir(acc) end
+end
+-- Move a finished recording into the history directory and prune old ones; returns the new path (or src).
+local function archiveRecording(src)
+  if (C.historyKeep or 0) <= 0 then return src end
+  mkdirp(C.historyDir)
+  local base = C.historyDir .. "/" .. os.date("%Y%m%d-%H%M%S")
+  local dst, n = base .. ".wav", 1
+  while hs.fs.attributes(dst) do n = n + 1; dst = base .. "-" .. n .. ".wav" end
+  if not os.rename(src, dst) then return src end
+  local files = {}
+  for f in hs.fs.dir(C.historyDir) do if f:match("%.wav$") then files[#files + 1] = f end end
+  table.sort(files)
+  for i = 1, #files - C.historyKeep do
+    os.remove(C.historyDir .. "/" .. files[i])
+    os.remove(C.historyDir .. "/" .. files[i]:gsub("%.wav$", ".txt"))
+  end
+  return dst
+end
+local function saveTranscript(wavPath, text)
+  if not wavPath:find(C.historyDir, 1, true) then return end
+  local f = io.open((wavPath:gsub("%.wav$", ".txt")), "w")
+  if f then f:write(text, "\n"); f:close() end
 end
 
 -- -------- level meter --------
@@ -549,14 +586,31 @@ local function paste(text)
   end)
 end
 
+local upload
+-- Compress before upload: 16 kHz mono WAV is ~32 KB per second of audio, OGG Vorbis at quality 0 is about a
+-- tenth of that, which matters on slow links (a 174 s clip over an ~230 KB/s tunnel: 29 s -> 7 s end to end).
+-- The WAV stays in the history; if sox is missing or fails, the WAV is uploaded instead.
 local function transcribe(path)
   local token = readToken()
   if not token then return showError("Missing token file: " .. C.tokenFile) end
   setState("transcribing")
+  local ogg = TMP .. "gemini_stt_upload.ogg"
+  os.remove(ogg)
+  if not (C.compress and C.sox and hs.fs.attributes(C.sox)) then return upload(path, path, token) end
+  encTask = hs.task.new(C.sox, function(code)
+    encTask = nil
+    if state ~= "transcribing" then return end
+    upload(path, (code == 0 and hs.fs.attributes(ogg)) and ogg or path, token)
+  end, { path, "-C", "0", ogg })
+  if not encTask:start() then encTask = nil; upload(path, path, token) end
+end
+
+upload = function(path, file, token)
   whenContextReady(function()
   if state ~= "transcribing" then return end
+  local mime = file:match("%.ogg$") and "audio/ogg" or "audio/wav"
   local args = { "-sS", "--max-time", "180", "-H", "Authorization: Bearer " .. token,
-                 "-F", "model=gemini-stt", "-F", "file=@" .. path .. ";type=audio/wav" }
+                 "-F", "model=gemini-stt", "-F", "file=@" .. file .. ";type=" .. mime }
   os.remove(C.ctxFile)
   if ctx.text then
     local f = io.open(C.ctxFile, "w")
@@ -576,7 +630,8 @@ local function transcribe(path)
     end
     if data.error then return showError("Transcription failed: " .. tostring(data.error.message):sub(1, 70), true) end
     local text = data.text or ""
-    if text == "" or text:find("%[NO_SPEECH%]") then return showError("Didn't catch that, try again") end
+    if text == "" or text:find("%[NO_SPEECH%]") then return showError("Didn't catch that; recording kept, retry?", true) end
+    saveTranscript(path, text)
     setState("idle")
     paste(text)
   end, args)
@@ -601,9 +656,9 @@ function M.start()
     if state ~= "listening" or not stopAt then return end   -- cancelled
     local attr = hs.fs.attributes(C.wav)
     local secs = attr and (attr.size - 44) / (2 * C.sampleRate) or 0
-    lastWav = C.wav
     if secs < C.minSeconds then cancelContextCapture(); return showError("Didn't catch that, try again") end
-    transcribe(C.wav)
+    lastWav = archiveRecording(C.wav)
+    transcribe(lastWav)
   end, function(_, out, _) onRecOutput(out); return true end,
   { "-e", PERL_REC, C.wav, tostring(C.sampleRate), C.rec, "--buffer", "1344", "-q",
     "-r", tostring(C.sampleRate), "-c", "1", "-b", "16", "-e", "signed-integer", "-t", "raw", "-" })
@@ -636,6 +691,7 @@ function M.cancel(opts)
   elseif state == "transcribing" then
     state = "idle"
     cancelContextCapture()
+    if encTask then encTask:terminate(); encTask = nil end
     if curlTask then curlTask:terminate(); curlTask = nil end
     setState("idle")
   elseif state == "error" then
@@ -662,6 +718,8 @@ function M._transcribeFile(path)
 end
 
 function M.state() return state end
+function M.lastRecording() return lastWav end   -- path of the last recording (in the history directory)
+function M._archive(path) return archiveRecording(path) end   -- test hook
 function M.captureNow() startContextCapture() end   -- debug: then inspect M.ctx
 function M._meterLevels() return meter.levels end
 function M._feed(rms) onLevelLine(string.format("L %.5f", rms)) end   -- test: inject one level chunk

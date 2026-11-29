@@ -3,6 +3,8 @@
 A [Hammerspoon](https://www.hammerspoon.org/) module that turns `gemini-stt-bridge` into system-wide dictation on macOS: press F2 (or hold F3), speak, and the transcript is pasted into the focused app. It talks to the bridge's OpenAI-compatible endpoint, so the bridge can run on the same Mac or on another machine reached through an ssh tunnel.
 
 - `gemini_stt.lua`: the client. Records with SoX `rec`, shows a small status pill at the bottom of the screen (level meter while listening, spinner while transcribing, error message with retry/dismiss), and pastes with Cmd+V, restoring the previous clipboard afterwards. Esc cancels. Cues use macOS system sounds (Tink, Pop, Basso) unless you configure your own files.
+  - Every recording is kept in `~/.local/share/gemini-stt/history/<timestamp>.wav`, plus a `.txt` transcript on success. The newest `historyKeep` (200) are kept. A failed or no-speech transcription shows a retry button; `stt.retry()` re-sends the last recording and `stt.lastRecording()` returns its path.
+  - Uploads are compressed to OGG Vorbis with `sox in.wav -C 0 out.ogg`, about a tenth of the WAV size, which matters on slow tunnels: a 174 s clip took 29 s end to end as WAV and 7 s as OGG. If sox fails, the WAV is sent instead. Set `stt.config.compress = false` to always send WAV.
 - `stt_screen_ocr.swift`: optional helper that OCRs the frontmost window with the Vision framework, for screen context in apps without a text API.
 - `launchd/`: LaunchAgent templates for the bridge and for the ssh tunnel.
 
@@ -52,7 +54,7 @@ Capture never delays a normal recording: after you stop, the client waits at mos
    hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)   -- re-send the last recording
    ```
 
-   Reload Hammerspoon. On laptops whose F-keys default to media keys, hold fn or change the keyboard setting. Other options are in `M.config` at the top of the module (bridge URL, token path, sounds, error timeout, pill position).
+   Reload Hammerspoon. On laptops whose F-keys default to media keys, hold fn or change the keyboard setting. Other options are in `M.config` at the top of the module (bridge URL, token path, sounds, error timeout, pill position, history directory and size, compression).
 
 4. Optional OCR helper:
 
