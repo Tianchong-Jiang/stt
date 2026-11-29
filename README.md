@@ -2,6 +2,8 @@
 
 Context-aware push-to-talk transcription for Linux terminals. It records speech, sends the audio and a compact summary of a chosen project to Gemini, prints the transcript, and can paste it into the focused X11 window.
 
+Setting this up with a coding agent? Point it at [SETUP_FOR_AGENTS.md](SETUP_FOR_AGENTS.md), an end-to-end checklist covering the API key, billing, services, permissions and smoke tests.
+
 The repository provides these commands:
 
 - `gemini-stt`: record once (or transcribe an existing audio file) and print the result.
