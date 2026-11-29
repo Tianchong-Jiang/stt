@@ -500,6 +500,13 @@ def main() -> None:
     args = parse_args()
     if not args.host.strip():
         gemini_stt.die("--host must not be empty")
+    if args.host.strip().lower() not in {"127.0.0.1", "localhost", "::1"}:
+        print(
+            f"warning: --host {args.host} exposes the bridge (and your project context and API quota) beyond this "
+            "machine, protected only by the bearer token; prefer 127.0.0.1 plus an ssh tunnel",
+            file=sys.stderr,
+            flush=True,
+        )
     if not args.model_id.strip() or len(args.model_id) > 200 or any(char.isspace() for char in args.model_id):
         gemini_stt.die("--model-id must be a non-whitespace value of at most 200 characters")
     repo = args.repo.expanduser().resolve()

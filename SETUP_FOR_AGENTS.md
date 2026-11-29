@@ -246,3 +246,15 @@ Compare the transcripts against what was said, counting mangled identifiers, and
 | Wrong spellings | Check that the term appears in `--prompt-dump`, run `gemini-stt-vocab add TERM` (or select it and press Option+F2), or enable screen context. |
 | Dictation stops by itself | Recording is capped at `stt.config.maxSeconds`; the clip is kept in the history and Shift+F2 re-sends it. |
 | Retries for a long time | Set `STT_TOTAL_DEADLINE` (e.g. 45) in the bridge environment. |
+
+## 9. Security model
+
+Nothing in this repository contains a key, host name or user name: every machine-specific value is an option (`--project`, `--remote`, `--port`) or a placeholder. Keep it that way in forks.
+
+- **Secrets stay local and git-ignored**: `.gemini_api_key`, `.stt_bridge_token` (created with mode 600, refused if broader) and `vocab.txt`. The client keeps its copy of the token in `~/.config/gemini-stt/token` (mode 600).
+- **No network exposure**: the bridge binds `127.0.0.1` and warns if `--host` is anything else. Remote use goes through an ssh tunnel, so only someone who can already ssh to the host can reach it. Never put it behind a public port or reverse proxy.
+- **Every endpoint needs the token** (constant-time compare). The bridge sends no CORS headers, so a web page cannot read its responses, and it cannot add the `Authorization` header without a preflight the bridge does not answer. The `/usage` page also checks `Host` against DNS rebinding and uses an HttpOnly, SameSite=Strict cookie.
+- **Untrusted text in the prompt**: screen context, repository files and shell history all go to Gemini. Secret-shaped strings in screen context are redacted, and the text is marked as data only. A prompt injection could at worst change the transcript. The clients paste the text but never press Enter, so read before you send. Keep password managers on `denyApps`, and use `--no-shell-history` if your history may contain secrets.
+- **Updates are manual**: nothing auto-pulls this repository. Review `git pull` diffs before you re-run `macos/install.sh`, since the bridge runs with your user's permissions and your API key.
+- **Usage log**: metadata only (time, model, tokens, latency, outcome), never audio, text, prompts or keys.
+
