@@ -28,7 +28,7 @@ macos/install.sh check                                 # bridge reachable + synt
 What it installs:
 
 - **bridge**: `uv sync`, LaunchAgent `com.gemini-stt.bridge` (port 8765 unless `--port`; `STT_TOTAL_DEADLINE=45`, `STT_VOCAB_FILE=<repo>/vocab.txt`), and `~/.local/bin/gemini-stt-vocab`.
-- **client**: `brew install sox` and Hammerspoon if they are missing, `~/.hammerspoon/gemini_stt.lua`, a managed block in `~/.hammerspoon/init.lua` with a backup of the old file (F2 toggle, F3 hold, Shift+F2 retry, Option+F2 adds the selected text to the vocabulary), the token in `~/.config/gemini-stt/token`, and the OCR helper. With `--remote`, it also installs LaunchAgent `com.gemini-stt.tunnel` (ssh -L) and an ssh wrapper `~/.local/bin/gemini-stt-vocab`.
+- **client**: `brew install sox` and Hammerspoon if they are missing, `~/.hammerspoon/gemini_stt.lua`, a managed block in `~/.hammerspoon/init.lua` with a backup of the old file (F2 toggle, F3 hold, Shift+F2 retry, Ctrl+F2 searchable transcript history, Option+F2 adds the selected text to the vocabulary), the token in `~/.config/gemini-stt/token`, and the OCR helper. With `--remote`, it also installs LaunchAgent `com.gemini-stt.tunnel` (ssh -L) and an ssh wrapper `~/.local/bin/gemini-stt-vocab`.
 
 You still need section 3 (the key and billing) and the **[human]** permission grants in section 5. Drop `--tier standard` if the key has Priority access. The model list is our recommendation from a benchmark on real dictation (section 7); omit `--models` to use the repo default. On macOS, `macos/install.sh check` replaces section 6.
 
@@ -242,7 +242,7 @@ Compare the transcripts against what was said, counting mangled identifiers, and
 | `could not bind 127.0.0.1:8765` / tunnel exits at once | The port is in use. Run `lsof -nP -iTCP:8765 -sTCP:LISTEN`, then stop the other process or use `--port` and the same port in the tunnel and `stt.config.url`. |
 | `401` from the bridge | The client token differs from `.stt_bridge_token`: copy it again. |
 | Pill shows "Recording failed" | Microphone permission is missing for Hammerspoon, or `rec` is not installed (`brew install sox`). |
-| Nothing is pasted | Accessibility permission is missing, or the clipboard changed during transcription (the pill says so). |
+| Nothing is pasted / text went to the wrong window | Accessibility permission is missing, or the clipboard changed during transcription (the pill says so). Press Ctrl+F2 and Enter to paste the latest transcript again; every transcript is in `~/.local/share/gemini-stt/history/`. |
 | Wrong spellings | Check that the term appears in `--prompt-dump`, run `gemini-stt-vocab add TERM` (or select it and press Option+F2), or enable screen context. |
 | Dictation stops by itself | Recording is capped at `stt.config.maxSeconds`; the clip is kept in the history and Shift+F2 re-sends it. |
 | Retries for a long time | Set `STT_TOTAL_DEADLINE` (e.g. 45) in the bridge environment. |

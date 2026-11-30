@@ -9,6 +9,16 @@ A [Hammerspoon](https://www.hammerspoon.org/) module that turns `gemini-stt-brid
 - `install.sh`: one-command, idempotent setup of the bridge and/or the client (LaunchAgents, tunnel, token, Hammerspoon config, vocabulary command).
 - `launchd/`: LaunchAgent templates for the bridge and for the ssh tunnel, for manual setup.
 
+## Clipboard and past transcripts
+
+Delivery follows the Codex desktop app. When the transcript is ready, the client backs up the clipboard, puts the text on it and presses Cmd+V. If nothing else wrote the clipboard in the meantime, it restores the backup 0.7 s later, so your clipboard is unchanged afterwards. If you copied something after you stopped speaking, it keeps your clipboard and does not paste ("Your clipboard changed"). Without Accessibility permission, the transcript is left on the clipboard for a manual Cmd+V.
+
+So a transcript is never lost when a paste lands in the wrong window:
+
+- **Ctrl+F2** (`stt.chooseTranscript()`) opens a searchable list of past transcripts, newest first, with time and length. Enter pastes into the app you were in; Cmd+Enter only copies. Enter on the first row re-pastes the latest one.
+- `stt.pasteLast()` re-pastes the newest transcript, and `stt.history(n)` returns the newest `n` entries as `{ path, time, text }`.
+- From a shell: `ls -t ~/.local/share/gemini-stt/history/*.txt | head`, or `grep -l "some phrase" ~/.local/share/gemini-stt/history/*.txt`.
+
 ## Vocabulary
 
 Select a term anywhere and press Option+F2 (`stt.addSelectionToVocab()`) to add it to the bridge's vocabulary file, or run `gemini-stt-vocab add TERM` / `rm TERM` / `list`. With a remote bridge, `install.sh client --remote HOST` makes `~/.local/bin/gemini-stt-vocab` an ssh wrapper, so the same command works from the laptop. Terms apply to the next dictation.
@@ -60,6 +70,7 @@ Capture never delays a normal recording: after you stop, the client waits at mos
    stt.bind("f3", "hold")                                     -- hold to talk, release to finish
    hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)   -- re-send the last recording
    hs.hotkey.bind({ "alt" }, "f2", function() stt.addSelectionToVocab() end)   -- add the selected term
+   hs.hotkey.bind({ "ctrl" }, "f2", function() stt.chooseTranscript() end)   -- find a past transcript
    ```
 
    Reload Hammerspoon. On laptops whose F-keys default to media keys, hold fn or change the keyboard setting. Other options are in `M.config` at the top of the module (bridge URL, token path, sounds, error timeout, pill position, history directory and size, compression).

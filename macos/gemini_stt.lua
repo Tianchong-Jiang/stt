@@ -571,16 +571,26 @@ local function readToken()
 end
 
 
+-- Text delivery, as in the Codex desktop app: if the clipboard changed after you stopped, keep it and don't paste;
+-- otherwise back it up, put the transcript on it, Cmd+V, and restore the backup 0.7 s later if nothing else wrote
+-- the clipboard meanwhile. Without Accessibility the transcript is left on the clipboard for a manual Cmd+V.
+-- Every transcript is also in the history (Ctrl+F2 = M.chooseTranscript()).
+local stopClip = nil   -- pasteboard changeCount when the recording stopped; nil = don't check
 local function paste(text)
   if C.onText then return C.onText(text) end
-  if targetApp and hs.application.frontmostApplication() ~= targetApp then targetApp:activate() end
+  local clipAtStop = stopClip; stopClip = nil
+  if clipAtStop and hs.pasteboard.changeCount() ~= clipAtStop then return showError("Your clipboard changed; Ctrl+F2 to paste the transcript") end
+  if not hs.accessibilityState() then
+    hs.pasteboard.setContents(text)
+    return showError("Text copied, Cmd+V to paste (enable Accessibility to paste automatically)")
+  end
+  local delay = 0.15
+  if targetApp and hs.application.frontmostApplication() ~= targetApp then targetApp:activate(); delay = 0.5 end
   local saved = hs.pasteboard.readAllData()
   hs.pasteboard.setContents(text)
   local cc = hs.pasteboard.changeCount()
-  after(0.15, function()
-    if hs.pasteboard.changeCount() ~= cc then        -- something else wrote the clipboard: don't paste over it
-      return showError("Clipboard changed; transcript not pasted")
-    end
+  after(delay, function()
+    if hs.pasteboard.changeCount() ~= cc then return showError("Your clipboard changed; Ctrl+F2 to paste the transcript") end
     hs.eventtap.keyStroke({ "cmd" }, "v", 0)
     after(0.7, function()
       if saved and hs.pasteboard.changeCount() == cc then hs.pasteboard.writeAllData(saved) end
@@ -673,6 +683,7 @@ function M.stop()
   if state ~= "listening" or stopAt then return end
   if not live then pendingStop = true; return end   -- finish as soon as the mic delivers its first chunk
   targetApp = hs.application.frontmostApplication()
+  stopClip = hs.pasteboard.changeCount()
   stopAt = now()
   play("soundStop")                                 -- cue as soon as recording stops
   if recTask then recTask:interrupt() end           -- perl stops rec, patches the WAV; exit callback transcribes
@@ -708,6 +719,7 @@ function M.toggle()
 end
 
 function M.retry()
+  stopClip = hs.pasteboard.changeCount()   -- clipboard baseline for this delivery
   if lastWav and hs.fs.attributes(lastWav) and (state == "idle" or state == "error") then
     stopAt = stopAt or now(); transcribe(lastWav)
   end
@@ -715,11 +727,65 @@ end
 
 -- transcribe an existing 16 kHz mono WAV through the same UI (testing helper)
 function M._transcribeFile(path)
+  stopClip = hs.pasteboard.changeCount()   -- clipboard baseline for this delivery
   sessionStart = now(); firstAudioAt = sessionStart; stopAt = sessionStart
   transcribe(path)
 end
 
 function M.state() return state end
+
+-- -------- transcript history --------
+-- M.history(n): newest-first list of { path, time, text } from config.historyDir (<YYYYmmdd-HHMMSS>.txt).
+function M.history(n)
+  local names = {}
+  if hs.fs.attributes(C.historyDir) then
+    for f in hs.fs.dir(C.historyDir) do if f:match("^%d+%-%d+%.txt$") then names[#names + 1] = f end end
+  end
+  table.sort(names, function(a, b) return a > b end)
+  local out = {}
+  for i = 1, math.min(#names, n or 200) do
+    local p = C.historyDir .. "/" .. names[i]
+    local fh = io.open(p, "r"); local text = fh and fh:read("*a") or ""; if fh then fh:close() end
+    local y, mo, d, h, mi = names[i]:match("^(%d%d%d%d)(%d%d)(%d%d)%-(%d%d)(%d%d)")
+    out[#out + 1] = { path = p, time = string.format("%s-%s-%s %s:%s", y, mo, d, h, mi), text = text }
+  end
+  return out
+end
+
+-- Re-paste the newest transcript at the cursor (no new transcription, no cost).
+function M.pasteLast()
+  local last = M.history(1)[1]
+  if not last or last.text == "" then return hs.alert.show("No saved transcripts yet", 1.5) end
+  targetApp = hs.application.frontmostApplication(); stopClip = nil
+  paste(last.text)
+end
+
+-- Searchable picker over past transcripts: Enter pastes into the app you were in, Cmd+Enter only copies.
+function M.chooseTranscript()
+  local items = {}
+  for _, h in ipairs(M.history(C.historyKeep > 0 and C.historyKeep or 200)) do
+    if h.text ~= "" then
+      local wav = h.path:gsub("%.txt$", ".wav")
+      local attr = hs.fs.attributes(wav)
+      local secs = attr and math.floor((attr.size - 44) / 32000) or nil
+      items[#items + 1] = { text = h.text:gsub("%s+", " "):sub(1, 160), subText = h.time ..
+        (secs and string.format("  ·  %d:%02d", secs // 60, secs % 60) or ""), full = h.text }
+    end
+  end
+  if #items == 0 then return hs.alert.show("No saved transcripts yet", 1.5) end
+  local prev = hs.application.frontmostApplication()
+  M._chooser = M._chooser or hs.chooser.new(function() end)
+  M._chooser:completionCallback(function(choice)
+    if not choice then return end
+    if hs.eventtap.checkKeyboardModifiers().cmd then
+      hs.pasteboard.setContents(choice.full); return hs.alert.show("Copied", 1)
+    end
+    targetApp = prev; stopClip = nil
+    after(0.1, function() paste(choice.full) end)
+  end)
+  M._chooser:placeholderText("Search past dictations (Enter pastes, Cmd+Enter copies)"):searchSubText(true):choices(items):show()
+end
+
 function M.lastRecording() return lastWav end   -- path of the last recording (in the history directory)
 function M._archive(path) return archiveRecording(path) end   -- test hook
 function M.captureNow() startContextCapture() end   -- debug: then inspect M.ctx

@@ -170,6 +170,7 @@ stt.bind("f2", "toggle")   -- press to start, press again to finish
 stt.bind("f3", "hold")     -- hold to talk, release to finish
 hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)                -- re-send the last recording
 hs.hotkey.bind({ "alt" }, "f2", function() stt.addSelectionToVocab() end)    -- teach it the selected term
+hs.hotkey.bind({ "ctrl" }, "f2", function() stt.chooseTranscript() end)     -- search/paste past transcripts
 $end
 EOF
 )"
@@ -278,8 +279,9 @@ Grant these in System Settings > Privacy & Security, then use Hammerspoon's menu
   - Automation: allow Hammerspoon to control Arc/Chrome when asked (Chrome also needs
     View > Developer > Allow JavaScript from Apple Events)
 To get the \`hs\` CLI for agents, run hs.ipc.cliInstall() once in the Hammerspoon console.
-Then press F2, speak, press F2 again. Shift+F2 retries the last recording; Option+F2 adds the selected term
-to the vocabulary; recordings are kept in ~/.local/share/gemini-stt/history/.
+Then press F2, speak, press F2 again. Shift+F2 re-transcribes the last recording; Ctrl+F2 searches past
+transcripts (Enter pastes, Cmd+Enter copies); Option+F2 adds the selected term to the vocabulary.
+Recordings and transcripts are kept in ~/.local/share/gemini-stt/history/.
 EOF
 }
 
