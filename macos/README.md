@@ -15,7 +15,7 @@ Delivery follows the Codex desktop app. When the transcript is ready, the client
 
 So a transcript is never lost when a paste lands in the wrong window:
 
-- **Ctrl+F2** (`stt.chooseTranscript()`) opens a searchable list of past transcripts, newest first, with time and length. Enter pastes into the app you were in; Cmd+Enter only copies. Enter on the first row re-pastes the latest one.
+- **Cmd+F2** (`stt.chooseTranscript()`; Ctrl+F2 is taken by macOS for "Move focus to the menu bar") opens a searchable list of past transcripts, newest first, with time and length. Enter pastes into the app you were in; Cmd+Enter only copies. Enter on the first row re-pastes the latest one.
 - `stt.pasteLast()` re-pastes the newest transcript, and `stt.history(n)` returns the newest `n` entries as `{ path, time, text }`.
 - From a shell: `ls -t ~/.local/share/gemini-stt/history/*.txt | head`, or `grep -l "some phrase" ~/.local/share/gemini-stt/history/*.txt`.
 
@@ -70,7 +70,7 @@ Capture never delays a normal recording: after you stop, the client waits at mos
    stt.bind("f3", "hold")                                     -- hold to talk, release to finish
    hs.hotkey.bind({ "shift" }, "f2", function() stt.retry() end)   -- re-send the last recording
    hs.hotkey.bind({ "alt" }, "f2", function() stt.addSelectionToVocab() end)   -- add the selected term
-   hs.hotkey.bind({ "ctrl" }, "f2", function() stt.chooseTranscript() end)   -- find a past transcript
+   hs.hotkey.bind({ "cmd" }, "f2", function() stt.chooseTranscript() end)   -- find a past transcript
    ```
 
    Reload Hammerspoon. On laptops whose F-keys default to media keys, hold fn or change the keyboard setting. Other options are in `M.config` at the top of the module (bridge URL, token path, sounds, error timeout, pill position, history directory and size, compression).

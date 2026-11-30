@@ -574,12 +574,12 @@ end
 -- Text delivery, as in the Codex desktop app: if the clipboard changed after you stopped, keep it and don't paste;
 -- otherwise back it up, put the transcript on it, Cmd+V, and restore the backup 0.7 s later if nothing else wrote
 -- the clipboard meanwhile. Without Accessibility the transcript is left on the clipboard for a manual Cmd+V.
--- Every transcript is also in the history (Ctrl+F2 = M.chooseTranscript()).
+-- Every transcript is also in the history (Cmd+F2 = M.chooseTranscript()).
 local stopClip = nil   -- pasteboard changeCount when the recording stopped; nil = don't check
 local function paste(text)
   if C.onText then return C.onText(text) end
   local clipAtStop = stopClip; stopClip = nil
-  if clipAtStop and hs.pasteboard.changeCount() ~= clipAtStop then return showError("Your clipboard changed; Ctrl+F2 to paste the transcript") end
+  if clipAtStop and hs.pasteboard.changeCount() ~= clipAtStop then return showError("Your clipboard changed; Cmd+F2 to paste the transcript") end
   if not hs.accessibilityState() then
     hs.pasteboard.setContents(text)
     return showError("Text copied, Cmd+V to paste (enable Accessibility to paste automatically)")
@@ -590,7 +590,7 @@ local function paste(text)
   hs.pasteboard.setContents(text)
   local cc = hs.pasteboard.changeCount()
   after(delay, function()
-    if hs.pasteboard.changeCount() ~= cc then return showError("Your clipboard changed; Ctrl+F2 to paste the transcript") end
+    if hs.pasteboard.changeCount() ~= cc then return showError("Your clipboard changed; Cmd+F2 to paste the transcript") end
     hs.eventtap.keyStroke({ "cmd" }, "v", 0)
     after(0.7, function()
       if saved and hs.pasteboard.changeCount() == cc then hs.pasteboard.writeAllData(saved) end
@@ -774,8 +774,8 @@ function M.chooseTranscript()
   end
   if #items == 0 then return hs.alert.show("No saved transcripts yet", 1.5) end
   local prev = hs.application.frontmostApplication()
-  M._chooser = M._chooser or hs.chooser.new(function() end)
-  M._chooser:completionCallback(function(choice)
+  if M._chooser then M._chooser:delete() end
+  M._chooser = hs.chooser.new(function(choice)
     if not choice then return end
     if hs.eventtap.checkKeyboardModifiers().cmd then
       hs.pasteboard.setContents(choice.full); return hs.alert.show("Copied", 1)
