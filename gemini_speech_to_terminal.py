@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import contextvars
+from datetime import datetime
 import http.client
 import itertools
 import json
@@ -19,7 +22,9 @@ import subprocess
 import struct
 import sys
 import tempfile
+import threading
 import time
+import uuid
 import wave
 
 
@@ -33,6 +38,13 @@ DEFAULT_MAX_OUTPUT_TOKENS = 2048
 GEMINI_CONNECT_ATTEMPT_SECONDS = 2.0
 GEMINI_CONNECT_BUDGET_SECONDS = 6.0
 GEMINI_RETRY_SPACING_SECONDS = 5.0
+GEMINI_READ_TIMEOUT_SECONDS = 5.0
+DEFAULT_SERVICE_TIER = "priority"
+# Optional usage accounting: when set (STT_USAGE_LOG, or the bridge's --usage-log), every Gemini call appends one JSON
+# line with timestamp, model, tier, outcome, token counts and latency. Never transcript text, prompt, context or keys.
+USAGE_LOG: Path | None = Path(os.environ["STT_USAGE_LOG"]).expanduser() if os.environ.get("STT_USAGE_LOG") else None
+_USAGE_LOCK = threading.Lock()
+_USAGE_REQUEST: contextvars.ContextVar[dict | None] = contextvars.ContextVar("stt_usage_request", default=None)
 BEGIN_MARKER = "[BEGIN_TRANSCRIPT]"
 END_MARKER = "[END_OF_TRANSCRIPT]"
 TRANSCRIPTION_INSTRUCTION = f"""Transcribe the full audio into cursor-ready text, omitting only the fillers described below.
@@ -139,9 +151,27 @@ def recent_history(limit: int) -> list[str]:
     return []
 
 
+def load_vocabulary() -> list[str]:
+    """Terms from STT_VOCAB_FILE (one per line, '#' starts a comment line); empty when unset or unreadable."""
+    path = os.environ.get("STT_VOCAB_FILE", "").strip()
+    if not path:
+        return []
+    try:
+        lines = Path(path).expanduser().read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        print(f"warning: STT_VOCAB_FILE not readable: {exc}", file=sys.stderr, flush=True)
+        return []
+    return list(dict.fromkeys(term for line in lines if (term := line.strip()) and not term.startswith("#")))
+
+
 def build_prompt(root: Path, cwd: Path, max_files: int, max_terms: int, max_context_chars: int) -> str:
     files = collect_files(root, max_files)
     terms = extract_terms(root, files, max_terms)
+    # A personal vocabulary (names, jargon not in the repo) always comes first so truncation never drops it.
+    vocabulary = load_vocabulary()
+    if vocabulary:
+        known = set(vocabulary)
+        terms = vocabulary + [term for term in terms if term not in known]
     status = run(["git", "status", "--short"], cwd=root) or ""
     branch = run(["git", "branch", "--show-current"], cwd=root) or ""
     try:
@@ -190,7 +220,14 @@ def record_audio(path: Path, duration: int, device: str | None) -> None:
     subprocess.run(cmd, check=True)
 
 
+# Pinned because system mime databases differ: ".ogg" is missing or "application/ogg" on some hosts.
+AUDIO_MIME_TYPES = {".oga": "audio/ogg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav"}
+
+
 def mime_type(path: Path) -> str:
+    known = AUDIO_MIME_TYPES.get(path.suffix.lower())
+    if known:
+        return known
     guessed, _ = mimetypes.guess_type(path)
     return guessed or "audio/wav"
 
@@ -269,7 +306,134 @@ def parse_transcript_response(text: str, model: str) -> str:
     return text
 
 
+def service_tier() -> str:
+    """Gemini service tier to request; STT_SERVICE_TIER overrides the Priority default.
+
+    Keys without Priority access can set STT_SERVICE_TIER=standard (or flex). Only when Priority is requested is a
+    response served on another tier rejected."""
+    return os.environ.get("STT_SERVICE_TIER", "").strip().lower() or DEFAULT_SERVICE_TIER
+
+
+def env_seconds(name: str, default: float) -> float:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise GeminiRequestError(f"{name} must be a number of seconds, got {value!r}") from None
+    if not math.isfinite(seconds) or seconds < 0:
+        raise GeminiRequestError(f"{name} must be a finite, non-negative number of seconds")
+    return seconds
+
+
+def read_timeout_seconds() -> float:
+    """Socket read timeout per Gemini request; Standard tier can need more than Priority's 5 s (STT_READ_TIMEOUT)."""
+    return env_seconds("STT_READ_TIMEOUT", GEMINI_READ_TIMEOUT_SECONDS) or GEMINI_READ_TIMEOUT_SECONDS
+
+
+def total_deadline_seconds() -> float | None:
+    """Optional cap on the whole retry loop (STT_TOTAL_DEADLINE); unset or 0 retries until cancelled."""
+    return env_seconds("STT_TOTAL_DEADLINE", 0.0) or None
+
+
+def audio_seconds(path: Path) -> float | None:
+    """Clip length for the usage log: WAV natively, other formats via SoX `soxi -D` when installed, else None."""
+    try:
+        with wave.open(str(path), "rb") as wav:
+            return round(wav.getnframes() / float(wav.getframerate()), 2)
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        pass
+    soxi = shutil.which("soxi")
+    if not soxi:
+        return None
+    try:
+        result = subprocess.run([soxi, "-D", str(path)], capture_output=True, text=True, timeout=2, check=True)
+        seconds = float(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return round(seconds, 2) if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def record_usage(rec: dict) -> None:
+    """Append one usage line to USAGE_LOG (mode 600); never raises, accounting must not break dictation."""
+    if USAGE_LOG is None:
+        return
+    try:
+        line = (json.dumps(rec, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+        with _USAGE_LOCK:
+            USAGE_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(USAGE_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: usage log write failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+
+
+def classify_failure(exc: BaseException) -> str:
+    message = str(exc)
+    if "Input blocked" in message:
+        return "blocked"
+    match = re.search(r"Gemini API HTTP (\d{3})", message)
+    if match:
+        return "http_" + match.group(1)
+    if isinstance(exc, GeminiFormatError):
+        return "format"
+    if "omitted " + END_MARKER in message:
+        return "truncated"
+    if "no transcript text" in message:
+        return "empty"
+    if "status=" in message:
+        return "incomplete"
+    if "priority is required" in message:
+        return "tier_mismatch"
+    if isinstance(exc, GeminiTransientError):
+        return "network"
+    return "error"
+
+
+@contextlib.contextmanager
+def usage_request(source: str):
+    """Group the Gemini calls of one dictation (retries, fallbacks) under one request id in the usage log."""
+    token = _USAGE_REQUEST.set({"id": uuid.uuid4().hex[:10], "n": 0, "src": source})
+    try:
+        yield
+    finally:
+        _USAGE_REQUEST.reset(token)
+
+
 def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_output_tokens: int) -> str:
+    request = _USAGE_REQUEST.get() or {"id": uuid.uuid4().hex[:10], "n": 0, "src": "cli"}
+    request["n"] += 1
+    rec: dict = {
+        "v": 1,
+        "ts": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+        "req": request["id"],
+        "attempt": request["n"],
+        "src": request.get("src", "cli"),
+        "model": model,
+        "tier_req": service_tier(),
+        "audio_s": audio_seconds(audio_path),
+    }
+    started = time.monotonic()
+    try:
+        text = _call_gemini(api_key, model, prompt, audio_path, max_output_tokens, rec)
+        rec["status"] = "ok"
+        return text
+    except BaseException as exc:
+        rec["status"] = classify_failure(exc) if isinstance(exc, Exception) else "cancelled"
+        raise
+    finally:
+        rec["latency_s"] = round(time.monotonic() - started, 3)
+        record_usage(rec)
+
+
+def _call_gemini(
+    api_key: str, model: str, prompt: str, audio_path: Path, max_output_tokens: int, rec: dict
+) -> str:
+    tier_requested = rec["tier_req"]
     audio_bytes = audio_path.read_bytes()
     payload = {
         "model": model,
@@ -283,7 +447,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
             }
         ],
         "generation_config": generation_config(max_output_tokens),
-        "service_tier": "priority",
+        "service_tier": tier_requested,
         "store": False,
     }
     host = "generativelanguage.googleapis.com"
@@ -295,7 +459,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
         connected = time.monotonic()
         if connection.sock is None:
             raise OSError("HTTPS connection returned no socket")
-        connection.sock.settimeout(5)
+        connection.sock.settimeout(read_timeout_seconds())
         connection.request(
             "POST",
             "/v1beta/interactions",
@@ -306,6 +470,7 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
         response = connection.getresponse()
         received = time.monotonic()
         body = response.read()
+        rec["http"], rec["wait_s"] = response.status, round(received - sent, 3)
         print(
             f"timing: model={model} connect={connected - started:.3f}s upload={sent - connected:.3f}s "
             f"wait={received - sent:.3f}s read={time.monotonic() - received:.3f}s "
@@ -324,8 +489,13 @@ def call_gemini(api_key: str, model: str, prompt: str, audio_path: Path, max_out
     data = json.loads(body.decode("utf-8"))
 
     tier, status = data["service_tier"], data["status"]
+    rec["tier"] = tier
+    for key, field in (("in", "total_input_tokens"), ("out", "total_output_tokens"),
+                       ("thought", "total_thought_tokens"), ("total", "total_tokens")):
+        if isinstance((data.get("usage") or {}).get(field), int):
+            rec[key] = data["usage"][field]
     print(f"info: model={model} serviceTier={tier} status={status}", file=sys.stderr, flush=True)
-    if tier != "priority":
+    if tier_requested == "priority" and tier != "priority":
         raise GeminiRequestError(f"Gemini served {model} on {tier}; priority is required")
     if status != "completed":
         raise GeminiRequestError(f"Gemini status={status} on {model}; transcript is not complete")
@@ -395,8 +565,13 @@ def call_gemini_with_fallback(
 ) -> str:
     """Rotate through the models until one returns a transcript; only an error a resend cannot fix drops a model.
 
-    The F2 toggle cancels by killing this process."""
+    The F2 toggle cancels by killing this process. Callers that cannot kill the process (the bridge) can bound the
+    loop with STT_TOTAL_DEADLINE."""
+    if _USAGE_REQUEST.get() is None:
+        with usage_request("cli"):
+            return call_gemini_with_fallback(api_key, models, prompt, audio_path, max_output_tokens, status_file)
     pending, errors = list(models), []
+    deadline, first_started = total_deadline_seconds(), time.monotonic()
     write_status(status_file, f"STT processing with {model_label(pending[0])}", "#9a6700")
     for attempt in itertools.count(2):
         model, started = pending.pop(0), time.monotonic()
@@ -410,14 +585,18 @@ def call_gemini_with_fallback(
             errors.append(message)
             if not pending:
                 raise GeminiRequestError("all Gemini models failed: " + " | ".join(errors)) from exc
+        if deadline is not None and time.monotonic() - first_started >= deadline:
+            raise GeminiRequestError(f"gave up after {deadline:g}s of retries: {message}")
         write_status(
             status_file,
             f"STT {model_label(model)} unavailable - trying {model_label(pending[0])} (try {attempt}, F2 cancels)",
             "#9a6700",
         )
         print(f"warning: {message}; trying {pending[0]}", file=sys.stderr, flush=True)
-        # Fast failures such as being offline would otherwise resend the audio in a tight loop.
-        time.sleep(max(0.0, GEMINI_RETRY_SPACING_SECONDS - (time.monotonic() - started)))
+        # An "Input blocked" filter verdict is per model, so a different model is tried at once. Other fast failures,
+        # such as being offline, would otherwise resend the audio in a tight loop.
+        if not ("Input blocked" in message and pending[0] != model):
+            time.sleep(max(0.0, GEMINI_RETRY_SPACING_SECONDS - (time.monotonic() - started)))
 
 
 def transcribe_audio_file(

@@ -68,6 +68,35 @@ class PriorityTranscriptionTest(unittest.TestCase):
                     self.call()
                 parse.assert_not_called()
 
+    def test_service_tier_and_read_timeout_can_be_configured(self):
+        self.body["service_tier"] = "standard"
+        sock = self.connection.sock
+        with (
+            patch.dict(stt.os.environ, {"STT_SERVICE_TIER": "standard", "STT_READ_TIMEOUT": "12"}),
+            patch.object(stt, "parse_transcript_response", return_value="clean"),
+        ):
+            self.assertEqual("clean", self.call())
+        self.assertEqual("standard", json.loads(self.connection.request.call_args.args[2])["service_tier"])
+        sock.settimeout.assert_called_with(12.0)
+
+    def test_default_tier_and_read_timeout_are_unchanged(self):
+        sock = self.connection.sock
+        with (
+            patch.dict(stt.os.environ, {}, clear=False),
+            patch.object(stt, "parse_transcript_response", return_value="clean"),
+        ):
+            stt.os.environ.pop("STT_SERVICE_TIER", None)
+            stt.os.environ.pop("STT_READ_TIMEOUT", None)
+            self.call()
+        self.assertEqual("priority", json.loads(self.connection.request.call_args.args[2])["service_tier"])
+        sock.settimeout.assert_called_with(5.0)
+
+    def test_invalid_timeout_is_a_request_error(self):
+        for value in ("soon", "-1", "nan"):
+            with self.subTest(value=value), patch.dict(stt.os.environ, {"STT_READ_TIMEOUT": value}):
+                with self.assertRaisesRegex(stt.GeminiRequestError, "STT_READ_TIMEOUT"):
+                    self.call()
+
     def test_missing_tier_fails_loudly(self):
         del self.body["service_tier"]
         with self.assertRaisesRegex(KeyError, "service_tier"):

@@ -2,11 +2,14 @@
 
 Context-aware push-to-talk transcription for Linux terminals. It records speech, sends the audio and a compact summary of a chosen project to Gemini, prints the transcript, and can paste it into the focused X11 window.
 
-The repository provides three commands:
+Setting this up with a coding agent? Point it at [SETUP_FOR_AGENTS.md](SETUP_FOR_AGENTS.md), an end-to-end checklist covering the API key, billing, services, permissions and smoke tests.
+
+The repository provides these commands:
 
 - `gemini-stt`: record once (or transcribe an existing audio file) and print the result.
 - `gemini-stt-toggle`: press F2 to start, press F2 again to stop, then paste the result at the cursor.
-- `gemini-stt-bridge`: expose the same pipeline through a local OpenAI-compatible endpoint for Dictate Keyboard.
+- `gemini-stt-bridge`: expose the same pipeline through a local OpenAI-compatible endpoint for Dictate Keyboard and other clients.
+- `gemini-stt-usage`: summarize requests, failures, tokens, latency and estimated cost from the optional usage log.
 
 ## Requirements
 
@@ -44,7 +47,7 @@ conda activate gemini-stt
 gemini-stt --help
 ```
 
-`environment.yml` installs Python 3.12, Tk, and this checkout in editable mode. The uv and Conda environments provide the same three commands; use one environment, not both.
+`environment.yml` installs Python 3.12, Tk, and this checkout in editable mode. The uv and Conda environments provide the same commands; use one environment, not both.
 
 ## Configure the API key
 
@@ -118,6 +121,39 @@ uv run --locked gemini-stt-bridge \
 ```
 
 It listens on `http://127.0.0.1:8765/v1/`, advertises model `gemini-stt`, and creates an ignored bearer-token file at `.stt_bridge_token`. Configure Dictate Keyboard with that base URL, model name, and token. Keep the default loopback host unless you add transport security yourself.
+
+Clients may send an optional multipart text field `screen_context` (up to 64 KiB) with the text visible in the window the user was looking at, such as the terminal screen or the visible part of a web page. The bridge redacts common secret shapes (API keys, tokens, `password=...`, private keys, long random strings), drops duplicate lines, keeps the last `--max-screen-context-chars` characters (default 6,000; `0` ignores the field), and appends it to the prompt as fenced, untrusted spelling hints. Redaction is best-effort: clients should still skip password managers and similar windows. Dictate Keyboard does not send this field; the macOS client below does.
+
+### Service tier, timeouts, retries and vocabulary
+
+Requests use Gemini's Priority tier and reject a response served on any other tier. Keys without Priority access can opt out with environment variables, which every command reads:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `STT_SERVICE_TIER` | `priority` | Tier to request, e.g. `standard` or `flex`. Only `priority` rejects responses served on another tier. |
+| `STT_READ_TIMEOUT` | `5` | Seconds to wait for Gemini's response per request. Standard tier can need 10-15 s for long clips. |
+| `STT_VOCAB_FILE` | unset | Text file with one term per line (`#` comment lines are ignored). Its terms are placed first in the prompt's identifier list, for names and jargon that do not appear in `--repo`. It is read on every request, so edits apply at once; `gemini-stt-vocab add TERM` / `rm TERM` / `list` edits it safely (locking, case-insensitive dedupe), which also lets agents record terms they see misheard. |
+| `STT_TOTAL_DEADLINE` | unset | Give up after this many seconds of retries. Unset retries until cancelled, which suits the F2 toggle; set it for the bridge, whose clients cannot cancel a running request. |
+
+When a model answers `Input blocked`, the next model is tried at once instead of after the usual five-second retry spacing; a filter verdict is per model and resending to the same model rarely helps.
+
+### Usage and cost report
+
+Usage logging is off by default. Set `STT_USAGE_LOG` (any command) or pass `--usage-log` to the bridge to append one JSON line per Gemini call: timestamp, model, requested and served tier, outcome (`ok`, `blocked`, `http_429`, ...), token counts, latency and audio length. Transcripts, prompts, screen context and keys are never logged; the file is created with mode `600`.
+
+```bash
+uv run --locked gemini-stt-bridge --usage-log ~/.local/state/gemini-stt/usage.jsonl \
+  --repo ~/workspace/my-project --cwd ~/workspace/my-project
+
+uv run --locked gemini-stt-usage --log ~/.local/state/gemini-stt/usage.jsonl            # today / 7d / 30d, per day, per model
+uv run --locked gemini-stt-usage --log ~/.local/state/gemini-stt/usage.jsonl --json     # machine-readable
+```
+
+The bridge also serves the same report at `GET /usage` (HTML) and `GET /usage.json`, for loopback `Host` headers only. Scripts can use the bearer token. For a browser, `gemini-stt-usage --url` prints a link with a read-only view key derived from the token; the bridge swaps it for an `HttpOnly`, `SameSite=Strict` cookie on first use. The view key cannot transcribe. Costs are estimates from a built-in price table (Standard tier, HTTP errors such as `Input blocked` counted as free); your Gemini billing page is authoritative.
+
+### macOS client
+
+[`macos/`](macos/README.md) contains a Hammerspoon client for the bridge: F2 toggle or F3 hold-to-talk anywhere on macOS, a small status pill, paste at the cursor, and optional screen context from the frontmost window. It also covers running the bridge on another machine behind an ssh tunnel. On macOS, `macos/install.sh bridge --project DIR` and `macos/install.sh client [--remote HOST]` set everything up in two commands.
 
 ## How project context works
 

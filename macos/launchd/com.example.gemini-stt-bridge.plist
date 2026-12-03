@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  gemini-stt-bridge as a macOS LaunchAgent on the machine that holds the Gemini key and the project.
+  Replace YOUR_USER and YOUR_PROJECT (launchd does not expand ~), then:
+    cp com.example.gemini-stt-bridge.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.gemini-stt-bridge.plist
+  On Linux, run the same command line from a systemd user service instead (see stt_toggle.service).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.example.gemini-stt-bridge</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/YOUR_USER/workspace/stt/.venv/bin/gemini-stt-bridge</string>
+		<string>--repo</string>
+		<string>/Users/YOUR_USER/workspace/YOUR_PROJECT</string>
+		<string>--cwd</string>
+		<string>/Users/YOUR_USER/workspace/YOUR_PROJECT</string>
+		<string>--usage-log</string>
+		<string>/Users/YOUR_USER/.local/state/gemini-stt/usage.jsonl</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<!-- Uncomment for keys without Priority access; the deadline stops retries a client can no longer cancel. -->
+		<!--
+		<key>STT_SERVICE_TIER</key>
+		<string>standard</string>
+		<key>STT_READ_TIMEOUT</key>
+		<string>12</string>
+		-->
+		<key>STT_TOTAL_DEADLINE</key>
+		<string>45</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/YOUR_USER/workspace/stt</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/YOUR_USER/Library/Logs/gemini-stt-bridge.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/YOUR_USER/Library/Logs/gemini-stt-bridge.log</string>
+</dict>
+</plist>
